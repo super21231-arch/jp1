@@ -145,18 +145,39 @@
         return () => unsubscribe();
       }, [user, dbInstance, firebaseInitialized]);
 
-      // --- 處理設定 ---
+      // --- 處理設定 (已更新：支援直接貼上 Firebase 程式碼) ---
       const handleSaveConfig = () => {
         try {
-          // 簡單驗證 JSON
-          const config = JSON.parse(manualConfigInput);
-          if(!config.apiKey || !config.projectId) throw new Error("缺少必要欄位");
+          let input = manualConfigInput.trim();
+          // 如果使用者複製了整段 const firebaseConfig = ...，幫忙移除前面
+          if (input.includes('=')) {
+            input = input.split('=')[1];
+          }
+          // 移除結尾的分號
+          if (input.endsWith(';')) {
+            input = input.slice(0, -1);
+          }
+
+          let config;
+          try {
+             // 嘗試標準 JSON 解析
+             config = JSON.parse(input);
+          } catch (e) {
+             // 如果失敗，嘗試解析 JS Object (因為 Firebase Console 給的格式通常沒有雙引號)
+             // 使用 new Function 來安全地將 JS 物件字串轉換為物件
+             config = new Function("return " + input)();
+          }
+
+          // 驗證是否有必要欄位
+          if(!config || !config.apiKey || !config.projectId) {
+            throw new Error("無法辨識設定內容，請確認您複製了包含 apiKey 的完整區塊。");
+          }
           
           localStorage.setItem('japanese_vocab_firebase_config', JSON.stringify(config));
-          alert("設定已儲存！網頁將重新整理。");
+          alert("設定已儲存！網頁將重新整理並開始運作。");
           window.location.reload();
         } catch (e) {
-          alert("設定錯誤：請確認您複製的是完整的 JSON 格式。\n" + e.message);
+          alert("設定錯誤：無法解析內容。\n請確認您複製了包含 { ... } 的完整區塊。\n\n錯誤訊息：" + e.message);
         }
       };
 
@@ -191,7 +212,7 @@
           alert('已儲存！');
         } catch (err) {
           console.error(err);
-          alert("儲存失敗");
+          alert("儲存失敗，請檢查資料庫權限 (Rules)。");
         }
       };
 
@@ -221,11 +242,9 @@
             </div>
             
             <p className="text-gray-600 mb-6 text-sm">
-              這是您的個人單字卡網站！為了儲存您的資料，請連接您的 Firebase 資料庫。<br/><br/>
-              1. 前往 <a href="https://console.firebase.google.com/" target="_blank" class="text-blue-500 underline">Firebase Console</a> 建立專案。<br/>
-              2. 進入 Project Settings，找到 "SDK setup and configuration"。<br/>
-              3. 選擇 "Config" 並複製該段 JSON 代碼。<br/>
-              4. <strong>重要：</strong>請確認您的 Firestore Database 規則設為公開或允許讀寫 (測試模式)。
+              這是您的個人單字卡網站！請輸入您的 Firebase 設定以開始儲存資料。<br/><br/>
+              <strong>請將您截圖中的程式碼直接貼在下方：</strong><br/>
+              (包含 <code>const firebaseConfig = &#123; ... &#125;;</code> 全部複製即可)
             </p>
 
             {configError && (
@@ -238,7 +257,7 @@
             <div className="mb-4">
               <textarea
                 className="w-full h-40 p-3 border border-gray-300 rounded-lg font-mono text-xs focus:ring-2 focus:ring-red-400 outline-none"
-                placeholder='{ "apiKey": "...", "authDomain": "...", "projectId": "..." }'
+                placeholder='請在此貼上 const firebaseConfig = { ... }'
                 value={manualConfigInput}
                 onChange={(e) => setManualConfigInput(e.target.value)}
               />
@@ -251,6 +270,10 @@
               <Save className="mr-2" size={20} />
               儲存設定並開始
             </button>
+            
+            <p className="text-xs text-gray-400 mt-4 text-center">
+               提示：如果儲存後無法新增單字，請記得去 Firebase Console 的 "Firestore Database" -> "Rules" 將權限設為公開 (測試模式)。
+            </p>
           </div>
         </div>
       );
