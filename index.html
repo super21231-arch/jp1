@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>日語單字記憶卡 (Japanese Vocab)</title>
+  
+  <!-- 1. 載入 Tailwind CSS (樣式庫) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- 2. 載入 React 和 Babel (讓瀏覽器看懂程式碼) -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  
+  <!-- 3. 設定樣式 -->
+  <style>
+    body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+    .perspective-1000 { perspective: 1000px; }
+    .preserve-3d { transform-style: preserve-3d; }
+    .backface-hidden { backface-visibility: hidden; }
+    .rotate-y-180 { transform: rotateY(180deg); }
+    .scrollbar-hide::-webkit-scrollbar { display: none; }
+    .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+  
+  <!-- Import map for explicit version control and module resolution -->
+  <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.2.0",
+        "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+        "lucide-react": "https://esm.sh/lucide-react@0.263.1",
+        "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
+        "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js",
+        "firebase/firestore": "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js"
+      }
+    }
+  </script>
+</head>
+<body class="bg-gray-50 text-gray-900">
+  <div id="root"></div>
+
+  <!-- 4. 應用程式主邏輯 -->
+  <script type="text/babel" data-type="module">
+    import React, { useState, useEffect } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { Book, Plus, GraduationCap, Trash2, Volume2, RotateCcw, ChevronRight, ChevronLeft, List, Tag, Cloud, RefreshCw, Settings, Save, AlertCircle } from 'lucide-react';
+    import { initializeApp, getApps, getApp } from 'firebase/app';
+    import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+    import { getFirestore, collection, addDoc, deleteDoc, doc, onSnapshot } from 'firebase/firestore';
+
+    const JapaneseVocabApp = () => {
+      // --- 狀態管理 ---
+      const [firebaseInitialized, setFirebaseInitialized] = useState(false);
+      const [configError, setConfigError] = useState(null);
+      const [showConfigScreen, setShowConfigScreen] = useState(false);
+      
+      const [user, setUser] = useState(null);
+      const [words, setWords] = useState([]);
+      const [loading, setLoading] = useState(true);
+      const [view, setView] = useState('list'); 
+      const [newWord, setNewWord] = useState({ kanji: '', kana: '', meaning: '', category: '' });
+      const [activeCategory, setActiveCategory] = useState('全部');
+
+      const [dbInstance, setDbInstance] = useState(null);
+      const [manualConfigInput, setManualConfigInput] = useState('');
+
+      const [currentCardIndex, setCurrentCardIndex] = useState(0);
+      const [isFlipped, setIsFlipped] = useState(false);
+      const [quizQuestion, setQuizQuestion] = useState(null);
+      const [quizScore, setQuizScore] = useState({ correct: 0, total: 0 });
+      const [selectedAnswer, setSelectedAnswer] = useState(null);
+      const [quizCategory, setQuizCategory] = useState('全部');
+
+      // --- 初始化 Firebase ---
+      useEffect(() => {
+        const initFirebase = async () => {
+          try {
+            // 嘗試從 LocalStorage 讀取設定
+            const storedConfig = localStorage.getItem('japanese_vocab_firebase_config');
+            if (!storedConfig) {
+              setShowConfigScreen(true);
+              setLoading(false);
+              return;
+            }
+
+            const configToUse = JSON.parse(storedConfig);
+            
+            let app;
+            if (!getApps().length) {
+              app = initializeApp(configToUse);
+            } else {
+              app = getApp();
+            }
+
+            const auth = getAuth(app);
+            const db = getFirestore(app);
+
+            setDbInstance(db);
+
+            // 匿名登入
+            await signInAnonymously(auth);
+
+            onAuthStateChanged(auth, (currentUser) => {
+              setUser(currentUser);
+              if (currentUser) {
+                setFirebaseInitialized(true);
+                setShowConfigScreen(false);
+              } else {
+                setLoading(false);
+              }
+            });
+
+          } catch (err) {
+            console.error("Firebase Init Error:", err);
+            setConfigError(err.message + " (請檢查您的 JSON 設定格式)");
+            setShowConfigScreen(true);
+          }
+        };
+
+        initFirebase();
+      }, []);
+
+      // --- 監聽資料 ---
+      useEffect(() => {
+        if (!user || !dbInstance || !firebaseInitialized) return;
+
+        setLoading(true);
+        // 使用簡單路徑 users/{userId}/vocab
+        const collectionPath = collection(dbInstance, 'users', user.uid, 'vocab');
+
+        const unsubscribe = onSnapshot(collectionPath, (snapshot) => {
+          const loadedWords = snapshot.docs.map(doc => ({
+            id: doc.id,
+            ...doc.data()
+          }));
+          
+          loadedWords.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          setWords(loadedWords);
+          setLoading(false);
+        }, (error) => {
+          console.error("Data fetch error:", error);
+          setLoading(false);
+        });
+
+        return () => unsubscribe();
+      }, [user, dbInstance, firebaseInitialized]);
+
+      // --- 處理設定 ---
+      const handleSaveConfig = () => {
+        try {
+          // 簡單驗證 JSON
+          const config = JSON.parse(manualConfigInput);
+          if(!config.apiKey || !config.projectId) throw new Error("缺少必要欄位");
+          
+          localStorage.setItem('japanese_vocab_firebase_config', JSON.stringify(config));
+          alert("設定已儲存！網頁將重新整理。");
+          window.location.reload();
+        } catch (e) {
+          alert("設定錯誤：請確認您複製的是完整的 JSON 格式。\n" + e.message);
+        }
+      };
+
+      const handleClearConfig = () => {
+        if(confirm("確定要清除設定並登出嗎？")) {
+          localStorage.removeItem('japanese_vocab_firebase_config');
+          window.location.reload();
+        }
+      };
+
+      // --- 功能函式 ---
+      const categories = ['全部', ...new Set(words.map(w => w.category))];
+      const filteredWords = activeCategory === '全部' ? words : words.filter(w => w.category === activeCategory);
+
+      const handleAddWord = async (e) => {
+        e.preventDefault();
+        if (!newWord.meaning || (!newWord.kanji && !newWord.kana)) return;
+        
+        const categoryToSave = newWord.category.trim() || '未分類';
+        const wordEntry = {
+          kanji: newWord.kanji || newWord.kana,
+          kana: newWord.kana,
+          meaning: newWord.meaning,
+          category: categoryToSave,
+          createdAt: Date.now()
+        };
+
+        try {
+          await addDoc(collection(dbInstance, 'users', user.uid, 'vocab'), wordEntry);
+          setNewWord({ kanji: '', kana: '', meaning: '', category: '' });
+          setActiveCategory(categoryToSave);
+          alert('已儲存！');
+        } catch (err) {
+          console.error(err);
+          alert("儲存失敗");
+        }
+      };
+
+      const handleDeleteWord = async (id) => {
+        if (confirm('確定要刪除嗎？')) {
+          try {
+            await deleteDoc(doc(dbInstance, 'users', user.uid, 'vocab', id));
+          } catch (err) {
+            alert("刪除失敗");
+          }
+        }
+      };
+
+      const speak = (text) => {
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = 'ja-JP';
+        window.speechSynthesis.speak(utterance);
+      };
+
+      // --- 畫面渲染 Components ---
+      const renderConfigScreen = () => (
+        <div className="flex flex-col items-center justify-center min-h-[80vh] px-4">
+          <div className="bg-white p-8 rounded-2xl shadow-xl max-w-lg w-full border border-gray-200">
+            <div className="flex items-center mb-6 text-red-500">
+              <Settings className="w-8 h-8 mr-3" />
+              <h2 className="text-2xl font-bold text-gray-800">首次設定</h2>
+            </div>
+            
+            <p className="text-gray-600 mb-6 text-sm">
+              這是您的個人單字卡網站！為了儲存您的資料，請連接您的 Firebase 資料庫。<br/><br/>
+              1. 前往 <a href="https://console.firebase.google.com/" target="_blank" class="text-blue-500 underline">Firebase Console</a> 建立專案。<br/>
+              2. 進入 Project Settings，找到 "SDK setup and configuration"。<br/>
+              3. 選擇 "Config" 並複製該段 JSON 代碼。<br/>
+              4. <strong>重要：</strong>請確認您的 Firestore Database 規則設為公開或允許讀寫 (測試模式)。
+            </p>
+
+            {configError && (
+              <div className="bg-red-50 text-red-600 p-3 rounded-lg mb-4 text-sm flex items-start">
+                <AlertCircle size={16} className="mt-0.5 mr-2 flex-shrink-0" />
+                {configError}
+              </div>
+            )}
+
+            <div className="mb-4">
+              <textarea
+                className="w-full h-40 p-3 border border-gray-300 rounded-lg font-mono text-xs focus:ring-2 focus:ring-red-400 outline-none"
+                placeholder='{ "apiKey": "...", "authDomain": "...", "projectId": "..." }'
+                value={manualConfigInput}
+                onChange={(e) => setManualConfigInput(e.target.value)}
+              />
+            </div>
+
+            <button
+              onClick={handleSaveConfig}
+              className="w-full bg-red-500 hover:bg-red-600 text-white font-bold py-3 rounded-xl transition shadow-md flex justify-center items-center"
+            >
+              <Save className="mr-2" size={20} />
+              儲存設定並開始
+            </button>
+          </div>
+        </div>
+      );
+
+      const CategoryFilterBar = ({ current, onChange }) => (
+        <div className="flex overflow-x-auto pb-2 mb-4 scrollbar-hide space-x-2">
+          {categories.map(cat => (
+            <button key={cat} onClick={() => onChange(cat)} className={`px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition border ${current === cat ? 'bg-red-500 text-white border-red-500 shadow-md' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
+              {cat}
+            </button>
+          ))}
+        </div>
+      );
+
+      const NavButton = ({ active, onClick, icon, label }) => (
+        <button onClick={onClick} className={`flex flex-col md:flex-row items-center justify-center p-2 md:px-6 md:py-3 rounded-xl transition duration-200 ${active ? 'text-red-500 bg-red-50 md:bg-white md:shadow-sm md:ring-1 md:ring-gray-200' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100'}`}>
+          {React.cloneElement(icon, { size: 24, className: 'mb-1 md:mb-0 md:mr-2' })}
+          <span className="text-xs md:text-sm font-medium">{label}</span>
+        </button>
+      );
+
+      // --- 主渲染邏輯 ---
+      if (showConfigScreen) {
+        return (
+          <div className="min-h-screen bg-gray-50 font-sans text-gray-900">
+            <header className="bg-white shadow-sm p-4 text-center font-bold text-gray-800">Japanese Vocab - Setup</header>
+            {renderConfigScreen()}
+          </div>
+        );
+      }
+
+      return (
+        <div className="min-h-screen bg-gray-50 font-sans text-gray-900 pb-24 md:pb-0">
+          <header className="bg-white shadow-sm sticky top-0 z-10">
+            <div className="max-w-4xl mx-auto px-4 py-4 flex justify-between items-center">
+              <div className="flex items-center space-x-2">
+                <div className="bg-red-500 text-white p-2 rounded-lg shadow-sm"><span className="font-bold text-lg">日</span></div>
+                <div>
+                   <h1 className="text-xl font-bold text-gray-800 tracking-tight leading-none">Japanese Vocab</h1>
+                </div>
+              </div>
+              <div className="flex items-center space-x-2">
+                 <button onClick={handleClearConfig} className="text-gray-400 hover:text-red-500" title="重設設定"><Settings size={18}/></button>
+              </div>
+            </div>
+          </header>
+
+          <main className="max-w-4xl mx-auto p-4 md:p-6">
+            {view === 'list' && (
+              <div className="space-y-4">
+                <CategoryFilterBar current={activeCategory} onChange={setActiveCategory} />
+                {loading ? <div className="text-center py-10"><RefreshCw className="animate-spin inline mr-2"/>載入中...</div> : 
+                 filteredWords.length === 0 ? <div className="text-center py-10 text-gray-500">目前沒有單字</div> : 
+                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                   {filteredWords.map((word) => (
+                     <div key={word.id} className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex justify-between items-start">
+                       <div>
+                         <span className="inline-block px-2 py-0.5 bg-gray-100 text-gray-500 text-xs rounded mb-2">{word.category}</span>
+                         <div className="text-2xl font-bold text-gray-800 mb-1">{word.kanji}</div>
+                         <div className="text-sm text-red-500 mb-1">{word.kana}</div>
+                         <div className="text-gray-600">{word.meaning}</div>
+                       </div>
+                       <div className="flex flex-col space-y-2">
+                         <button onClick={() => speak(word.kanji)} className="p-2 text-gray-400 hover:text-blue-500"><Volume2 size={18} /></button>
+                         <button onClick={() => handleDeleteWord(word.id)} className="p-2 text-gray-400 hover:text-red-500"><Trash2 size={18} /></button>
+                       </div>
+                     </div>
+                   ))}
+                 </div>
+                }
+              </div>
+            )}
+
+            {view === 'add' && (
+              <div className="max-w-md mx-auto bg-white p-6 rounded-2xl shadow-lg border border-red-100">
+                <h2 className="text-xl font-bold mb-4 flex items-center"><Plus className="w-5 h-5 mr-2 text-red-500" /> 新增</h2>
+                <form onSubmit={handleAddWord} className="space-y-4">
+                  <div><label className="block text-sm font-bold text-gray-700">分類</label><input type="text" list="cat-list" value={newWord.category} onChange={e=>setNewWord({...newWord, category:e.target.value})} className="w-full p-3 border rounded-lg" placeholder="第一課"/><datalist id="cat-list">{categories.map(c=><option key={c} value={c}/>)}</datalist></div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div><label className="block text-sm font-bold text-gray-700">漢字</label><input value={newWord.kanji} onChange={e=>setNewWord({...newWord, kanji:e.target.value})} className="w-full p-3 border rounded-lg" placeholder="猫"/></div>
+                    <div><label className="block text-sm font-bold text-gray-700">假名</label><input value={newWord.kana} onChange={e=>setNewWord({...newWord, kana:e.target.value})} className="w-full p-3 border rounded-lg" placeholder="ねこ"/></div>
+                  </div>
+                  <div><label className="block text-sm font-bold text-gray-700">意思</label><input value={newWord.meaning} onChange={e=>setNewWord({...newWord, meaning:e.target.value})} className="w-full p-3 border rounded-lg" placeholder="貓咪"/></div>
+                  <button type="submit" className="w-full bg-red-500 text-white p-3 rounded-xl font-bold">儲存</button>
+                </form>
+              </div>
+            )}
+
+            {view === 'card' && (
+              <div className="flex flex-col items-center justify-center min-h-[60vh]">
+                <div className="w-full max-w-md mb-6"><CategoryFilterBar current={activeCategory} onChange={setActiveCategory} /></div>
+                {filteredWords.length > 0 ? (
+                  <>
+                    <div onClick={() => setIsFlipped(!isFlipped)} className="relative w-full max-w-md h-80 cursor-pointer perspective-1000">
+                      <div className={`relative w-full h-full duration-500 preserve-3d transition-transform ${isFlipped ? 'rotate-y-180' : ''}`}>
+                         <div className="absolute w-full h-full bg-white rounded-2xl shadow-xl border-b-4 border-red-500 flex flex-col items-center justify-center backface-hidden">
+                           <h2 className="text-5xl font-bold text-gray-800">{filteredWords[currentCardIndex].kanji}</h2>
+                         </div>
+                         <div className="absolute w-full h-full bg-red-50 rounded-2xl shadow-xl border-b-4 border-red-500 flex flex-col items-center justify-center backface-hidden rotate-y-180">
+                           <div className="text-3xl text-red-600 font-bold mb-2">{filteredWords[currentCardIndex].kana}</div>
+                           <div className="text-2xl text-gray-700">{filteredWords[currentCardIndex].meaning}</div>
+                           <button onClick={(e)=>{e.stopPropagation();speak(filteredWords[currentCardIndex].kanji)}} className="mt-4 p-3 bg-white rounded-full shadow"><Volume2/></button>
+                         </div>
+                      </div>
+                    </div>
+                    <div className="flex justify-between w-full max-w-md mt-8 px-4">
+                       <button onClick={()=>{setIsFlipped(false);setCurrentCardIndex((p)=>(p-1+filteredWords.length)%filteredWords.length)}} className="p-3 bg-white shadow rounded-full"><ChevronLeft/></button>
+                       <button onClick={()=>{setIsFlipped(false);setCurrentCardIndex((p)=>(p+1)%filteredWords.length)}} className="p-3 bg-white shadow rounded-full"><ChevronRight/></button>
+                    </div>
+                  </>
+                ) : <div className="text-gray-500">此分類無單字</div>}
+              </div>
+            )}
+            
+            {view === 'quiz' && (
+              !quizQuestion ? (
+                 <div className="text-center bg-white p-8 rounded-2xl shadow max-w-md mx-auto">
+                    <GraduationCap className="w-16 h-16 mx-auto text-red-500 mb-4"/>
+                    <h2 className="text-2xl font-bold mb-4">測驗模式</h2>
+                    <div className="mb-4 text-left"><label className="block text-sm mb-2">範圍：</label><div className="flex flex-wrap gap-2">{categories.map(c=><button key={c} onClick={()=>setQuizCategory(c)} className={`p-2 border rounded ${quizCategory===c?'bg-red-500 text-white':'bg-white'}`}>{c}</button>)}</div></div>
+                    <button onClick={()=>{
+                       const pool = quizCategory==='全部'?words:words.filter(w=>w.category===quizCategory);
+                       if(pool.length<4){alert("單字不足");return;}
+                       const q = pool[Math.floor(Math.random()*pool.length)];
+                       const opts = [...words.filter(w=>w.id!==q.id).sort(()=>0.5-Math.random()).slice(0,3), q].sort(()=>0.5-Math.random());
+                       setQuizQuestion({word:q, options:opts}); setQuizScore({correct:0,total:0}); setSelectedAnswer(null);
+                    }} className="w-full bg-red-500 text-white p-3 rounded-xl font-bold">開始</button>
+                 </div>
+              ) : (
+                 <div className="max-w-md mx-auto">
+                   <div className="bg-white p-6 rounded-2xl shadow border-t-4 border-red-500 mb-4 text-center">
+                     <div className="text-sm text-gray-400 mb-2">Score: {quizScore.correct}/{quizScore.total}</div>
+                     <h2 className="text-4xl font-bold">{quizQuestion.word.kanji}</h2>
+                   </div>
+                   <div className="grid gap-3">
+                     {quizQuestion.options.map(opt=>(
+                       <button key={opt.id} disabled={!!selectedAnswer} onClick={()=>{
+                         setSelectedAnswer(opt);
+                         const isCorrect = opt.id===quizQuestion.word.id;
+                         setQuizScore(p=>({correct:p.correct+(isCorrect?1:0),total:p.total+1}));
+                         speak(isCorrect?'正解':'残念');
+                       }} className={`p-4 rounded-xl border-2 text-left text-lg ${selectedAnswer?(opt.id===quizQuestion.word.id?'bg-green-100 border-green-500':(opt===selectedAnswer?'bg-red-100 border-red-500':'opacity-50')):'bg-white hover:border-red-400'}`}>
+                         <div className="text-sm text-gray-500">{opt.kana}</div>{opt.meaning}
+                       </button>
+                     ))}
+                   </div>
+                   <div className="mt-4 flex justify-between">
+                     <button onClick={()=>setQuizQuestion(null)} className="text-gray-400">結束</button>
+                     {selectedAnswer && <button onClick={()=>{
+                        const pool = quizCategory==='全部'?words:words.filter(w=>w.category===quizCategory);
+                        const q = pool[Math.floor(Math.random()*pool.length)];
+                        const opts = [...words.filter(w=>w.id!==q.id).sort(()=>0.5-Math.random()).slice(0,3), q].sort(()=>0.5-Math.random());
+                        setQuizQuestion({word:q, options:opts}); setSelectedAnswer(null);
+                     }} className="bg-gray-800 text-white px-6 py-2 rounded-full shadow">下一題</button>}
+                   </div>
+                 </div>
+              )
+            )}
+          </main>
+
+          <nav className="fixed bottom-0 w-full bg-white border-t p-2 flex justify-around md:hidden">
+            <NavButton active={view==='list'} onClick={()=>setView('list')} icon={<List/>} label="列表"/>
+            <NavButton active={view==='add'} onClick={()=>setView('add')} icon={<Plus/>} label="新增"/>
+            <NavButton active={view==='card'} onClick={()=>setView('card')} icon={<RotateCcw/>} label="背誦"/>
+            <NavButton active={view==='quiz'} onClick={()=>setView('quiz')} icon={<GraduationCap/>} label="測驗"/>
+          </nav>
+        </div>
+      );
+    };
+
+    const root = createRoot(document.getElementById('root'));
+    root.render(<JapaneseVocabApp />);
+  </script>
+</body>
+</html>
